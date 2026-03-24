@@ -1,0 +1,244 @@
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index abd5d6888..9452bfe1f 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -4967,21 +4967,48 @@ void mc_LOADV_128_or_256 ( /*OUT*/ULong* res,
+ #endif
+ }
+ 
++/* Assignment Task 1 state: optional aggregate memory read/write counters. */
++static Bool  clo_count_mem_rw        = False;
++static ULong mc_total_mem_read_ops   = 0;
++static ULong mc_total_mem_read_bytes = 0;
++static ULong mc_total_mem_write_ops  = 0;
++static ULong mc_total_mem_write_bytes = 0;
++
+ VG_REGPARM(2) void MC_(helperc_LOADV256be) ( /*OUT*/V256* res, Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 32;
++   }
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_LOADV256le) ( /*OUT*/V256* res, Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 32;
++   }
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, False);
+ }
+ 
+ VG_REGPARM(2) void MC_(helperc_LOADV128be) ( /*OUT*/V128* res, Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 16;
++   }
+    mc_LOADV_128_or_256(&res->w64[0], a, 128, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_LOADV128le) ( /*OUT*/V128* res, Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 16;
++   }
+    mc_LOADV_128_or_256(&res->w64[0], a, 128, False);
+ }
+ 
+@@ -5029,6 +5056,11 @@ ULong mc_LOADV64 ( Addr a, Bool isBigEndian )
+ // Generic for all platforms
+ VG_REGPARM(1) ULong MC_(helperc_LOADV64be) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 8;
++   }
+    return mc_LOADV64(a, True);
+ }
+ 
+@@ -5045,6 +5077,11 @@ VG_REGPARM(1) ULong MC_(helperc_LOADV64be) ( Addr a )
+ // Generic for all platforms except {arm32,x86}-linux and x86-solaris
+ VG_REGPARM(1) ULong MC_(helperc_LOADV64le) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 8;
++   }
+    return mc_LOADV64(a, False);
+ }
+ #endif
+@@ -5112,10 +5149,20 @@ void mc_STOREV64 ( Addr a, ULong vbits64, Bool isBigEndian )
+ 
+ VG_REGPARM(1) void MC_(helperc_STOREV64be) ( Addr a, ULong vbits64 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 8;
++   }
+    mc_STOREV64(a, vbits64, True);
+ }
+ VG_REGPARM(1) void MC_(helperc_STOREV64le) ( Addr a, ULong vbits64 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 8;
++   }
+    mc_STOREV64(a, vbits64, False);
+ }
+ 
+@@ -5165,6 +5212,11 @@ UWord mc_LOADV32 ( Addr a, Bool isBigEndian )
+ // Generic for all platforms
+ VG_REGPARM(1) UWord MC_(helperc_LOADV32be) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 4;
++   }
+    return mc_LOADV32(a, True);
+ }
+ 
+@@ -5181,6 +5233,11 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV32be) ( Addr a )
+ // Generic for all platforms except {arm32,x86}-linux and x86-solaris
+ VG_REGPARM(1) UWord MC_(helperc_LOADV32le) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 4;
++   }
+    return mc_LOADV32(a, False);
+ }
+ #endif
+@@ -5246,10 +5303,20 @@ void mc_STOREV32 ( Addr a, UWord vbits32, Bool isBigEndian )
+ 
+ VG_REGPARM(2) void MC_(helperc_STOREV32be) ( Addr a, UWord vbits32 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 4;
++   }
+    mc_STOREV32(a, vbits32, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV32le) ( Addr a, UWord vbits32 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 4;
++   }
+    mc_STOREV32(a, vbits32, False);
+ }
+ 
+@@ -5301,6 +5368,11 @@ UWord mc_LOADV16 ( Addr a, Bool isBigEndian )
+ // Generic for all platforms
+ VG_REGPARM(1) UWord MC_(helperc_LOADV16be) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 2;
++   }
+    return mc_LOADV16(a, True);
+ }
+ 
+@@ -5406,6 +5478,11 @@ __asm__(
+ // Generic for all platforms except {arm32,x86}-linux and x86-solaris
+ VG_REGPARM(1) UWord MC_(helperc_LOADV16le) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 2;
++   }
+    return mc_LOADV16(a, False);
+ }
+ #endif
+@@ -5488,10 +5565,20 @@ void mc_STOREV16 ( Addr a, UWord vbits16, Bool isBigEndian )
+ 
+ VG_REGPARM(2) void MC_(helperc_STOREV16be) ( Addr a, UWord vbits16 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 2;
++   }
+    mc_STOREV16(a, vbits16, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV16le) ( Addr a, UWord vbits16 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 2;
++   }
+    mc_STOREV16(a, vbits16, False);
+ }
+ 
+@@ -5598,6 +5685,11 @@ __asm__(
+ VG_REGPARM(1)
+ UWord MC_(helperc_LOADV8) ( Addr a )
+ {
++   /* Optional assignment instrumentation: count read operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_read_ops++;
++      mc_total_mem_read_bytes += 1;
++   }
+    PROF_EVENT(MCPE_LOADV8);
+ 
+ #ifndef PERF_FAST_LOADV
+@@ -5644,6 +5736,11 @@ UWord MC_(helperc_LOADV8) ( Addr a )
+ VG_REGPARM(2)
+ void MC_(helperc_STOREV8) ( Addr a, UWord vbits8 )
+ {
++   /* Optional assignment instrumentation: count write operations and bytes. */
++   if (UNLIKELY(clo_count_mem_rw)) {
++      mc_total_mem_write_ops++;
++      mc_total_mem_write_bytes += 1;
++   }
+    PROF_EVENT(MCPE_STOREV8);
+ 
+ #ifndef PERF_FAST_STOREV
+@@ -6277,6 +6374,7 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+                        MC_(clo_xtree_leak)) {}
+    else if VG_STR_CLO (arg, "--xtree-leak-file",
+                        MC_(clo_xtree_leak_file)) {}
++   else if VG_BOOL_CLO(arg, "--count-mem-rw", clo_count_mem_rw) {}
+ 
+    else
+       return VG_(replacement_malloc_process_cmd_line_option)(arg);
+@@ -6330,6 +6428,7 @@ static void mc_print_usage(void)
+ "        stack trace(s) to keep for malloc'd/free'd areas       [alloc-and-free]\n"
+ "    --show-mismatched-frees=no|yes   show frees that don't match the allocator? [yes]\n"
+ "    --show-realloc-size-zero=no|yes  show realocs with a size of zero? [yes]\n"
++"    --count-mem-rw=no|yes            count total memory reads/writes and bytes [no]\n"
+    );
+ }
+ 
+@@ -8486,6 +8585,15 @@ static void mc_fini ( Int exitcode )
+                    "uninitialised values come from\n");
+    }
+ 
++   if (clo_count_mem_rw && !VG_(clo_xml)) {
++      VG_(message)(Vg_UserMsg,
++                   "MemRW totals: reads=%llu (%llu bytes), writes=%llu (%llu bytes)\n",
++                   mc_total_mem_read_ops,
++                   mc_total_mem_read_bytes,
++                   mc_total_mem_write_ops,
++                   mc_total_mem_write_bytes);
++   }
++
+    /* Print a warning if any client-request generated ignore-ranges
+       still exist.  It would be reasonable to expect that a properly
+       written program would remove any such ranges before exiting, and

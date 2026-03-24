@@ -1,0 +1,301 @@
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index 3ecd3cdec..8e3c1f37b 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -5090,6 +5090,110 @@ static void mc_print_access_freq_summary(void)
+    }
+ }
+ 
++/* Assignment Task 4 state: optional sequential access pattern detection. */
++typedef struct {
++   Bool  has_last;
++   Bool  has_stride;
++   Addr  last_addr;
++   SizeT last_szB;
++   Word  last_stride;
++   UInt  stride_run_len;
++} SeqAccessState;
++
++static Bool  clo_track_seq_access = False;
++static SeqAccessState* mc_seq_states = NULL;
++static ULong mc_seq_total_accesses = 0;
++static ULong mc_seq_forward_steps = 0;
++static ULong mc_seq_backward_steps = 0;
++static ULong mc_seq_stride_extensions = 0;
++static UInt  mc_seq_longest_run = 0;
++static ThreadId mc_seq_longest_run_tid = VG_INVALID_THREADID;
++static Word  mc_seq_longest_run_stride = 0;
++
++static inline void mc_seq_ensure_states(void)
++{
++   if (LIKELY(mc_seq_states != NULL))
++      return;
++   if (UNLIKELY(VG_N_THREADS == 0))
++      return;
++   mc_seq_states = VG_(malloc)("mc.seq.states.1",
++                               VG_N_THREADS * sizeof(SeqAccessState));
++   if (mc_seq_states != NULL)
++      VG_(memset)(mc_seq_states, 0, VG_N_THREADS * sizeof(SeqAccessState));
++}
++
++static inline void mc_note_seq_access(Addr a, SizeT szB)
++{
++   ThreadId tid;
++   SeqAccessState* st;
++
++   mc_seq_ensure_states();
++   if (UNLIKELY(mc_seq_states == NULL))
++      return;
++
++   tid = VG_(get_running_tid)();
++   if (UNLIKELY(tid <= 0 || tid >= VG_N_THREADS))
++      return;
++
++   st = &mc_seq_states[tid];
++   mc_seq_total_accesses++;
++
++   if (st->has_last) {
++      Word delta = (Word)a - (Word)st->last_addr;
++
++      if (a == st->last_addr + st->last_szB)
++         mc_seq_forward_steps++;
++      else if (st->last_addr == a + szB)
++         mc_seq_backward_steps++;
++
++      if (delta != 0 && st->has_stride && delta == st->last_stride) {
++         st->stride_run_len++;
++         mc_seq_stride_extensions++;
++      } else {
++         st->stride_run_len = (delta != 0) ? 2 : 1;
++         st->has_stride = (delta != 0);
++         st->last_stride = delta;
++      }
++
++      if (st->stride_run_len > mc_seq_longest_run) {
++         mc_seq_longest_run = st->stride_run_len;
++         mc_seq_longest_run_tid = tid;
++         mc_seq_longest_run_stride = st->last_stride;
++      }
++   } else {
++      st->has_last = True;
++      st->has_stride = False;
++      st->stride_run_len = 1;
++      if (mc_seq_longest_run < 1) {
++         mc_seq_longest_run = 1;
++         mc_seq_longest_run_tid = tid;
++         mc_seq_longest_run_stride = 0;
++      }
++   }
++
++   st->last_addr = a;
++   st->last_szB = szB;
++}
++
++static void mc_print_seq_access_summary(void)
++{
++   if (!clo_track_seq_access || VG_(clo_xml))
++      return;
++
++   VG_(message)(Vg_UserMsg,
++                "SeqAccess summary: total=%llu forward=%llu backward=%llu stride-extensions=%llu\n",
++                mc_seq_total_accesses,
++                mc_seq_forward_steps,
++                mc_seq_backward_steps,
++                mc_seq_stride_extensions);
++
++   VG_(message)(Vg_UserMsg,
++                "SeqAccess longest-run: len=%u stride=%ld tid=%u\n",
++                mc_seq_longest_run,
++                mc_seq_longest_run_stride,
++                (UInt)mc_seq_longest_run_tid);
++}
++
+ VG_REGPARM(2) void MC_(helperc_LOADV256be) ( /*OUT*/V256* res, Addr a )
+ {
+    /* Optional assignment instrumentation: count read operations and bytes. */
+@@ -5099,6 +5203,8 @@ VG_REGPARM(2) void MC_(helperc_LOADV256be) ( /*OUT*/V256* res, Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 32, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 32);
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_LOADV256le) ( /*OUT*/V256* res, Addr a )
+@@ -5110,6 +5216,8 @@ VG_REGPARM(2) void MC_(helperc_LOADV256le) ( /*OUT*/V256* res, Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 32, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 32);
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, False);
+ }
+ 
+@@ -5122,6 +5230,8 @@ VG_REGPARM(2) void MC_(helperc_LOADV128be) ( /*OUT*/V128* res, Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 16, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 16);
+    mc_LOADV_128_or_256(&res->w64[0], a, 128, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_LOADV128le) ( /*OUT*/V128* res, Addr a )
+@@ -5133,6 +5243,8 @@ VG_REGPARM(2) void MC_(helperc_LOADV128le) ( /*OUT*/V128* res, Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 16, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 16);
+    mc_LOADV_128_or_256(&res->w64[0], a, 128, False);
+ }
+ 
+@@ -5187,6 +5299,8 @@ VG_REGPARM(1) ULong MC_(helperc_LOADV64be) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 8, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 8);
+    return mc_LOADV64(a, True);
+ }
+ 
+@@ -5210,6 +5324,8 @@ VG_REGPARM(1) ULong MC_(helperc_LOADV64le) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 8, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 8);
+    return mc_LOADV64(a, False);
+ }
+ #endif
+@@ -5284,6 +5400,8 @@ VG_REGPARM(1) void MC_(helperc_STOREV64be) ( Addr a, ULong vbits64 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 8, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 8);
+    mc_STOREV64(a, vbits64, True);
+ }
+ VG_REGPARM(1) void MC_(helperc_STOREV64le) ( Addr a, ULong vbits64 )
+@@ -5295,6 +5413,8 @@ VG_REGPARM(1) void MC_(helperc_STOREV64le) ( Addr a, ULong vbits64 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 8, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 8);
+    mc_STOREV64(a, vbits64, False);
+ }
+ 
+@@ -5351,6 +5471,8 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV32be) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 4, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 4);
+    return mc_LOADV32(a, True);
+ }
+ 
+@@ -5374,6 +5496,8 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV32le) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 4, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 4);
+    return mc_LOADV32(a, False);
+ }
+ #endif
+@@ -5446,6 +5570,8 @@ VG_REGPARM(2) void MC_(helperc_STOREV32be) ( Addr a, UWord vbits32 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 4, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 4);
+    mc_STOREV32(a, vbits32, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV32le) ( Addr a, UWord vbits32 )
+@@ -5457,6 +5583,8 @@ VG_REGPARM(2) void MC_(helperc_STOREV32le) ( Addr a, UWord vbits32 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 4, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 4);
+    mc_STOREV32(a, vbits32, False);
+ }
+ 
+@@ -5515,6 +5643,8 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV16be) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 2, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 2);
+    return mc_LOADV16(a, True);
+ }
+ 
+@@ -5627,6 +5757,8 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV16le) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 2, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 2);
+    return mc_LOADV16(a, False);
+ }
+ #endif
+@@ -5716,6 +5848,8 @@ VG_REGPARM(2) void MC_(helperc_STOREV16be) ( Addr a, UWord vbits16 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 2, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 2);
+    mc_STOREV16(a, vbits16, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV16le) ( Addr a, UWord vbits16 )
+@@ -5727,6 +5861,8 @@ VG_REGPARM(2) void MC_(helperc_STOREV16le) ( Addr a, UWord vbits16 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 2, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 2);
+    mc_STOREV16(a, vbits16, False);
+ }
+ 
+@@ -5840,6 +5976,8 @@ UWord MC_(helperc_LOADV8) ( Addr a )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 1, False);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 1);
+    PROF_EVENT(MCPE_LOADV8);
+ 
+ #ifndef PERF_FAST_LOADV
+@@ -5893,6 +6031,8 @@ void MC_(helperc_STOREV8) ( Addr a, UWord vbits8 )
+    }
+    if (UNLIKELY(clo_track_access_freq))
+       mc_note_access_freq(a, 1, True);
++   if (UNLIKELY(clo_track_seq_access))
++      mc_note_seq_access(a, 1);
+    PROF_EVENT(MCPE_STOREV8);
+ 
+ #ifndef PERF_FAST_STOREV
+@@ -6519,6 +6659,7 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+    else if VG_BOOL_CLO(arg, "--track-access-freq", clo_track_access_freq) {}
+    else if VG_BINT_CLO(arg, "--access-freq-top", clo_access_freq_topn,
+                        1, ACCESS_FREQ_TOP_MAX) {}
++   else if VG_BOOL_CLO(arg, "--track-seq-access", clo_track_seq_access) {}
+ 
+    else if VG_XACT_CLO(arg, "--expensive-definedness-checks=no",
+                             MC_(clo_expensive_definedness_checks), EdcNO) {}
+@@ -6588,6 +6729,7 @@ static void mc_print_usage(void)
+ "    --track-dynalloc=no|yes          print detailed dynamic allocation summary [no]\n"
+ "    --track-access-freq=no|yes       count per-address memory access frequency [no]\n"
+ "    --access-freq-top=<number>       number of hot addresses to print [10]\n"
++"    --track-seq-access=no|yes        detect sequential memory access patterns [no]\n"
+ "    --count-mem-rw=no|yes            count total memory reads/writes and bytes [no]\n"
+    );
+ }
+@@ -8756,6 +8898,7 @@ static void mc_fini ( Int exitcode )
+    }
+ 
+    mc_print_access_freq_summary();
++   mc_print_seq_access_summary();
+ 
+    /* Print a warning if any client-request generated ignore-ranges
+       still exist.  It would be reasonable to expect that a properly

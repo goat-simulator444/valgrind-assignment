@@ -1,0 +1,224 @@
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+index acc595a74..3a979ee09 100644
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -137,6 +137,9 @@ extern VgHashTable *MC_(malloc_list);
+ /* For tracking memory pools. */
+ extern VgHashTable *MC_(mempool_list);
+ 
++/* Command-line controls for assignment extensions. */
++extern Bool MC_(clo_track_dynalloc);
++
+ /* Shadow memory functions */
+ Bool MC_(check_mem_is_noaccess)( Addr a, SizeT len, Addr* bad_addr );
+ void MC_(make_mem_noaccess)        ( Addr a, SizeT len );
+@@ -147,6 +150,7 @@ void MC_(copy_address_range_state) ( Addr src, Addr dst, SizeT len );
+ void MC_(xtmemory_report) ( const HChar* filename, Bool fini );
+ 
+ void MC_(print_malloc_stats) ( void );
++void MC_(print_dynalloc_stats) ( void );
+ /* nr of free operations done */
+ SizeT MC_(get_cmalloc_n_frees) ( void );
+ 
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index abd5d6888..4f68f05f1 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -6071,6 +6071,7 @@ KeepStacktraces MC_(clo_keep_stacktraces)     = KS_alloc_and_free;
+ Int           MC_(clo_mc_level)               = 2;
+ Bool          MC_(clo_show_mismatched_frees)  = True;
+ Bool          MC_(clo_show_realloc_size_zero) = True;
++Bool          MC_(clo_track_dynalloc)         = False;
+ 
+ ExpensiveDefinednessChecks
+               MC_(clo_expensive_definedness_checks) = EdcAUTO;
+@@ -6265,6 +6266,8 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+    else if VG_BOOL_CLOM(cloPD, arg, "--show-realloc-size-zero",
+                         MC_(clo_show_realloc_size_zero)) {}
++
++   else if VG_BOOL_CLO(arg, "--track-dynalloc", MC_(clo_track_dynalloc)) {}
+ 
+    else if VG_XACT_CLO(arg, "--expensive-definedness-checks=no",
+                             MC_(clo_expensive_definedness_checks), EdcNO) {}
+@@ -6330,6 +6333,7 @@ static void mc_print_usage(void)
+ "        stack trace(s) to keep for malloc'd/free'd areas       [alloc-and-free]\n"
+ "    --show-mismatched-frees=no|yes   show frees that don't match the allocator? [yes]\n"
+ "    --show-realloc-size-zero=no|yes  show realocs with a size of zero? [yes]\n"
++"    --track-dynalloc=no|yes          print detailed dynamic allocation summary [no]\n"
+    );
+ }
+@@ -8447,6 +8451,7 @@ static void mc_fini ( Int exitcode )
+ {
+    MC_(xtmemory_report) (VG_(clo_xtree_memory_file), True);
+    MC_(print_malloc_stats)();
++   MC_(print_dynalloc_stats)();
+ 
+    if (MC_(clo_leak_check) != LC_Off) {
+       LeakCheckParams lcp;
+diff --git a/memcheck/mc_malloc_wrappers.c b/memcheck/mc_malloc_wrappers.c
+index 48f26902c..28a4339ff 100644
+--- a/memcheck/mc_malloc_wrappers.c
++++ b/memcheck/mc_malloc_wrappers.c
+@@ -56,6 +56,45 @@ static SizeT cmalloc_n_mallocs  = 0;
+ static SizeT cmalloc_n_frees    = 0;
+ static ULong cmalloc_bs_mallocd = 0;
+ 
++/* Assignment Task 2: dynamic allocation detector statistics. */
++static ULong dynalloc_n_alloc_success = 0;
++static ULong dynalloc_n_free_success  = 0;
++static ULong dynalloc_n_failed_allocs = 0;
++static ULong dynalloc_n_invalid_frees = 0;
++static ULong dynalloc_n_realloc_calls = 0;
++static ULong dynalloc_n_realloc_success = 0;
++static ULong dynalloc_n_realloc_fail = 0;
++static ULong dynalloc_live_blocks = 0;
++static ULong dynalloc_live_bytes  = 0;
++static ULong dynalloc_peak_live_blocks = 0;
++static ULong dynalloc_peak_live_bytes  = 0;
++static ULong dynalloc_kind_allocs[4] = { 0, 0, 0, 0 };
++
++static inline void dynalloc_note_alloc(SizeT szB, MC_AllocKind kind)
++{
++   UInt k = (UInt)kind;
++   dynalloc_n_alloc_success++;
++   dynalloc_live_blocks++;
++   dynalloc_live_bytes += (ULong)szB;
++   if (dynalloc_live_blocks > dynalloc_peak_live_blocks)
++      dynalloc_peak_live_blocks = dynalloc_live_blocks;
++   if (dynalloc_live_bytes > dynalloc_peak_live_bytes)
++      dynalloc_peak_live_bytes = dynalloc_live_bytes;
++   if (k < 4)
++      dynalloc_kind_allocs[k]++;
++}
++
++static inline void dynalloc_note_free(SizeT szB)
++{
++   dynalloc_n_free_success++;
++   if (dynalloc_live_blocks > 0)
++      dynalloc_live_blocks--;
++   if (dynalloc_live_bytes >= (ULong)szB)
++      dynalloc_live_bytes -= (ULong)szB;
++   else
++      dynalloc_live_bytes = 0;
++}
++
+ /* For debug printing to do with mempools: what stack trace
+    depth to show. */
+ #define MEMPOOL_DEBUG_STACKTRACE_DEPTH 16
+@@ -373,6 +412,7 @@ void* MC_(new_block) ( ThreadId tid,
+       tl_assert(MC_AllocCustom != kind);
+       p = (Addr)VG_(cli_malloc)( alignB, szB );
+       if (!p) {
++         dynalloc_n_failed_allocs++;
+          return NULL;
+       }
+       if (is_zeroed) {
+@@ -387,6 +427,7 @@ void* MC_(new_block) ( ThreadId tid,
+    // Only update stats if allocation succeeded.
+    cmalloc_n_mallocs ++;
+    cmalloc_bs_mallocd += (ULong)szB;
++   dynalloc_note_alloc(szB, kind);
+    mc = create_MC_Chunk (tid, p, szB, orig_alignB, kind);
+    VG_(HT_add_node)( table, mc );
+ 
+@@ -524,8 +565,10 @@ void MC_(handle_free) ( ThreadId tid, Addr p, UInt rzB, MC_AllocKind kind )
+ 
+    mc = VG_(HT_remove) ( MC_(malloc_list), (UWord)p );
+    if (mc == NULL) {
++      dynalloc_n_invalid_frees++;
+       MC_(record_free_error) ( tid, p );
+    } else {
++      dynalloc_note_free(mc->szB);
+       /* check if it is a matching free() / delete / delete [] */
+       if (kind != mc->allockind) {
+          tl_assert(p == mc->data);
+@@ -577,6 +620,8 @@ void* MC_(realloc) ( ThreadId tid, void* p_old, SizeT new_szB )
+    if (MC_(record_fishy_value_error)(tid, "realloc", "size", new_szB))
+       return NULL;
+ 
++   dynalloc_n_realloc_calls++;
++
+    if (p_old == NULL) {
+       return MC_(new_block) ( tid, 0, new_szB, VG_(clo_alignment), 0U,
+          /*is_zeroed*/False, MC_AllocMalloc, MC_(malloc_list));
+@@ -603,6 +648,7 @@ void* MC_(realloc) ( ThreadId tid, void* p_old, SizeT new_szB )
+    /* Remove the old block */
+    old_mc = VG_(HT_remove) ( MC_(malloc_list), (UWord)p_old );
+    if (old_mc == NULL) {
++      dynalloc_n_realloc_fail++;
+       MC_(record_free_error) ( tid, (Addr)p_old );
+       /* We return to the program regardless. */
+       return NULL;
+@@ -622,6 +668,19 @@ void* MC_(realloc) ( ThreadId tid, void* p_old, SizeT new_szB )
+    a_new = (Addr)VG_(cli_malloc)(VG_(clo_alignment), new_szB);
+ 
+    if (a_new) {
++      dynalloc_n_realloc_success++;
++      if (new_szB > old_szB) {
++         dynalloc_live_bytes += (ULong)(new_szB - old_szB);
++         if (dynalloc_live_bytes > dynalloc_peak_live_bytes)
++            dynalloc_peak_live_bytes = dynalloc_live_bytes;
++      } else if (old_szB > new_szB) {
++         ULong dec = (ULong)(old_szB - new_szB);
++         if (dynalloc_live_bytes >= dec)
++            dynalloc_live_bytes -= dec;
++         else
++            dynalloc_live_bytes = 0;
++      }
++
+       /* In all cases, even when the new size is smaller or unchanged, we
+          reallocate and copy the contents, and make the old block
+          inaccessible.  This is so as to guarantee to catch all cases of
+@@ -692,6 +751,7 @@ void* MC_(realloc) ( ThreadId tid, void* p_old, SizeT new_szB )
+       die_and_free_mem ( tid, old_mc, MC_(Malloc_Redzone_SzB) );
+ 
+    } else {
++      dynalloc_n_realloc_fail++;
+       /* Could not allocate new client memory.
+          Re-insert the old_mc (with the old ptr) in the HT, as old_mc was
+          unconditionally removed at the beginning of the function. */
+@@ -1250,6 +1310,44 @@ void MC_(print_malloc_stats) ( void )
+    );
+ }
+ 
++void MC_(print_dynalloc_stats) ( void )
++{
++   if (!MC_(clo_track_dynalloc))
++      return;
++   if (VG_(clo_verbosity) == 0)
++      return;
++   if (VG_(clo_xml))
++      return;
++
++   VG_(umsg)(
++      "DYNALLOC SUMMARY:\n"
++      "    successful allocations: %'llu\n"
++      "    successful frees:       %'llu\n"
++      "    failed allocations:     %'llu\n"
++      "    invalid frees:          %'llu\n"
++      "    realloc calls:          %'llu (success: %'llu, fail: %'llu)\n"
++      "    live heap state:        %'llu bytes in %'llu blocks\n"
++      "    peak heap state:        %'llu bytes in %'llu blocks\n"
++      "    alloc kinds: malloc=%'llu new=%'llu new[]=%'llu custom=%'llu\n"
++      "\n",
++      dynalloc_n_alloc_success,
++      dynalloc_n_free_success,
++      dynalloc_n_failed_allocs,
++      dynalloc_n_invalid_frees,
++      dynalloc_n_realloc_calls,
++      dynalloc_n_realloc_success,
++      dynalloc_n_realloc_fail,
++      dynalloc_live_bytes,
++      dynalloc_live_blocks,
++      dynalloc_peak_live_bytes,
++      dynalloc_peak_live_blocks,
++      dynalloc_kind_allocs[MC_AllocMalloc],
++      dynalloc_kind_allocs[MC_AllocNew],
++      dynalloc_kind_allocs[MC_AllocNewVec],
++      dynalloc_kind_allocs[MC_AllocCustom]
++   );
++}
++
+ SizeT MC_(get_cmalloc_n_frees) ( void )
+ {
+    return cmalloc_n_frees;

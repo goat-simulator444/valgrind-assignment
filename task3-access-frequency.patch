@@ -1,0 +1,261 @@
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -4964,6 +4964,114 @@ void mc_LOADV_128_or_256 ( /*OUT*/ULong* res,
+ #endif
+ }
+ 
++/* Assignment Task 3 state: optional address access frequency tracking. */
++typedef struct {
++   Addr  addr;
++   ULong total;
++   ULong reads;
++   ULong writes;
++} AccessFreqEntry;
++
++#define ACCESS_FREQ_SLOTS    32768
++#define ACCESS_FREQ_TOP_MAX  50
++
++static Bool  clo_track_access_freq = False;
++static Int   clo_access_freq_topn  = 10;
++static ULong mc_access_freq_events = 0;
++static ULong mc_access_freq_bytes  = 0;
++static ULong mc_access_freq_collisions = 0;
++static AccessFreqEntry mc_access_freq_table[ACCESS_FREQ_SLOTS];
++
++static inline UWord mc_access_freq_hash(Addr a)
++{
++   UWord x = (UWord)a;
++   x ^= (x >> 4);
++   x ^= (x >> 9);
++   x ^= (x >> 16);
++   return x & (ACCESS_FREQ_SLOTS - 1);
++}
++
++static inline void mc_note_access_freq(Addr a, SizeT szB, Bool is_write)
++{
++   UWord idx;
++   AccessFreqEntry* e;
++
++   idx = mc_access_freq_hash(a);
++   e = &mc_access_freq_table[idx];
++
++   if (LIKELY(e->total == 0 || e->addr == a)) {
++      if (e->total == 0)
++         e->addr = a;
++      e->total++;
++      if (is_write)
++         e->writes++;
++      else
++         e->reads++;
++      mc_access_freq_events++;
++      mc_access_freq_bytes += (ULong)szB;
++   } else {
++      /* Direct-mapped table collision; count so users can judge fidelity. */
++      mc_access_freq_collisions++;
++   }
++}
++
++static void mc_print_access_freq_summary(void)
++{
++   Int i;
++   Int top_n;
++   UWord unique = 0;
++   Int top_idx[ACCESS_FREQ_TOP_MAX];
++   ULong top_total[ACCESS_FREQ_TOP_MAX];
++
++   if (!clo_track_access_freq || VG_(clo_xml))
++      return;
++
++   top_n = clo_access_freq_topn;
++   if (top_n < 1)
++      top_n = 1;
++   if (top_n > ACCESS_FREQ_TOP_MAX)
++      top_n = ACCESS_FREQ_TOP_MAX;
++
++   for (i = 0; i < ACCESS_FREQ_TOP_MAX; i++) {
++      top_idx[i] = -1;
++      top_total[i] = 0;
++   }
++
++   for (i = 0; i < ACCESS_FREQ_SLOTS; i++) {
++      Int j;
++      ULong t;
++      if (mc_access_freq_table[i].total == 0)
++         continue;
++      unique++;
++      t = mc_access_freq_table[i].total;
++      for (j = 0; j < top_n; j++) {
++         if (t > top_total[j]) {
++            Int k;
++            for (k = top_n - 1; k > j; k--) {
++               top_total[k] = top_total[k - 1];
++               top_idx[k] = top_idx[k - 1];
++            }
++            top_total[j] = t;
++            top_idx[j] = i;
++            break;
++         }
++      }
++   }
++
++   VG_(message)(Vg_UserMsg,
++                "AccessFreq summary: tracked=%llu events (%llu bytes), unique=%lu, collisions=%llu\n",
++                mc_access_freq_events,
++                mc_access_freq_bytes,
++                unique,
++                mc_access_freq_collisions);
++
++   for (i = 0; i < top_n; i++) {
++      AccessFreqEntry* e;
++      if (top_idx[i] < 0)
++         break;
++      e = &mc_access_freq_table[top_idx[i]];
++      VG_(message)(Vg_UserMsg,
++                   "AccessFreq top[%d]: addr=0x%lx total=%llu reads=%llu writes=%llu\n",
++                   i + 1,
++                   (UWord)e->addr,
++                   e->total,
++                   e->reads,
++                   e->writes);
++   }
++}
++
+ VG_REGPARM(2) void MC_(helperc_LOADV256be) ( /*OUT*/V256* res, Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 32, False);
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_LOADV256le) ( /*OUT*/V256* res, Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 32, False);
+    mc_LOADV_128_or_256(&res->w64[0], a, 256, False);
+ }
+@@ -5029,6 +5137,8 @@ ULong mc_LOADV64 ( Addr a, Bool isBigEndian )
+ VG_REGPARM(1) ULong MC_(helperc_LOADV64be) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 8, False);
+    return mc_LOADV64(a, True);
+ }
+@@ -5045,6 +5155,8 @@ VG_REGPARM(1) ULong MC_(helperc_LOADV64be) ( Addr a )
+ VG_REGPARM(1) ULong MC_(helperc_LOADV64le) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 8, False);
+    return mc_LOADV64(a, False);
+ }
+ #endif
+@@ -5112,10 +5224,14 @@ void mc_STOREV64 ( Addr a, ULong vbits64, Bool isBigEndian )
+ VG_REGPARM(1) void MC_(helperc_STOREV64be) ( Addr a, ULong vbits64 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 8, True);
+    mc_STOREV64(a, vbits64, True);
+ }
+ VG_REGPARM(1) void MC_(helperc_STOREV64le) ( Addr a, ULong vbits64 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 8, True);
+    mc_STOREV64(a, vbits64, False);
+ }
+@@ -5165,6 +5281,8 @@ UWord mc_LOADV32 ( Addr a, Bool isBigEndian )
+ VG_REGPARM(1) UWord MC_(helperc_LOADV32be) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 4, False);
+    return mc_LOADV32(a, True);
+ }
+@@ -5181,6 +5299,8 @@ VG_REGPARM(1) UWord MC_(helperc_LOADV32be) ( Addr a )
+ VG_REGPARM(1) UWord MC_(helperc_LOADV32le) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 4, False);
+    return mc_LOADV32(a, False);
+ }
+ #endif
+@@ -5246,10 +5366,14 @@ void mc_STOREV32 ( Addr a, UWord vbits32, Bool isBigEndian )
+ VG_REGPARM(2) void MC_(helperc_STOREV32be) ( Addr a, UWord vbits32 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 4, True);
+    mc_STOREV32(a, vbits32, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV32le) ( Addr a, UWord vbits32 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 4, True);
+    mc_STOREV32(a, vbits32, False);
+ }
+@@ -5301,6 +5425,8 @@ UWord mc_LOADV16 ( Addr a, Bool isBigEndian )
+ VG_REGPARM(1) UWord MC_(helperc_LOADV16be) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 2, False);
+    return mc_LOADV16(a, True);
+ }
+@@ -5406,6 +5532,8 @@ __asm__(
+ VG_REGPARM(1) UWord MC_(helperc_LOADV16le) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 2, False);
+    return mc_LOADV16(a, False);
+ }
+ #endif
+@@ -5488,10 +5616,14 @@ void mc_STOREV16 ( Addr a, UWord vbits16, Bool isBigEndian )
+ VG_REGPARM(2) void MC_(helperc_STOREV16be) ( Addr a, UWord vbits16 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 2, True);
+    mc_STOREV16(a, vbits16, True);
+ }
+ VG_REGPARM(2) void MC_(helperc_STOREV16le) ( Addr a, UWord vbits16 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 2, True);
+    mc_STOREV16(a, vbits16, False);
+ }
+@@ -5598,6 +5730,8 @@ __asm__(
+ UWord MC_(helperc_LOADV8) ( Addr a )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 1, False);
+    PROF_EVENT(MCPE_LOADV8);
+@@ -5644,6 +5778,8 @@ UWord MC_(helperc_LOADV8) ( Addr a )
+ void MC_(helperc_STOREV8) ( Addr a, UWord vbits8 )
+ {
++   if (UNLIKELY(clo_track_access_freq))
++      mc_note_access_freq(a, 1, True);
+    PROF_EVENT(MCPE_STOREV8);
+@@ -6265,6 +6401,10 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+    else if VG_BOOL_CLOM(cloPD, arg, "--show-mismatched-frees",
+                         MC_(clo_show_mismatched_frees)) {}
+    else if VG_BOOL_CLOM(cloPD, arg, "--show-realloc-size-zero",
+                         MC_(clo_show_realloc_size_zero)) {}
++   else if VG_BOOL_CLO(arg, "--track-access-freq", clo_track_access_freq) {}
++   else if VG_BINT_CLO(arg, "--access-freq-top", clo_access_freq_topn,
++                       1, ACCESS_FREQ_TOP_MAX) {}
++
+ 
+    else if VG_XACT_CLO(arg, "--expensive-definedness-checks=no",
+                             MC_(clo_expensive_definedness_checks), EdcNO) {}
+@@ -6330,6 +6470,8 @@ static void mc_print_usage(void)
+ "        stack trace(s) to keep for malloc'd/free'd areas       [alloc-and-free]\n"
+ "    --show-mismatched-frees=no|yes   show frees that don't match the allocator? [yes]\n"
+ "    --show-realloc-size-zero=no|yes  show realocs with a size of zero? [yes]\n"
++"    --track-access-freq=no|yes       count per-address memory access frequency [no]\n"
++"    --access-freq-top=<number>       number of hot addresses to print [10]\n"
+    );
+ }
+@@ -8486,6 +8628,8 @@ static void mc_fini ( Int exitcode )
+       VG_(message)(Vg_UserMsg,
+                    "Use --track-origins=yes to see where "
+                    "uninitialised values come from\n");
+    }
++
++   mc_print_access_freq_summary();
+ 
+    /* Print a warning if any client-request generated ignore-ranges
+       still exist.  It would be reasonable to expect that a properly

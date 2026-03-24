@@ -1,0 +1,362 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+
+\hypersetup{
+	colorlinks=true,
+	linkcolor=blue!60!black,
+	urlcolor=blue!60!black,
+	citecolor=blue!60!black
+}
+
+\definecolor{codebg}{RGB}{248,248,248}
+\definecolor{codeframe}{RGB}{220,220,220}
+
+\lstdefinestyle{bashstyle}{
+	language=bash,
+	basicstyle=\ttfamily\small,
+	backgroundcolor=\color{codebg},
+	frame=single,
+	rulecolor=\color{codeframe},
+	framerule=0.6pt,
+	xleftmargin=6pt,
+	xrightmargin=6pt,
+	aboveskip=8pt,
+	belowskip=8pt,
+	columns=fullflexible,
+	keepspaces=true,
+	breaklines=true,
+	showstringspaces=false
+}
+
+\lstdefinestyle{textstyle}{
+	basicstyle=\ttfamily\small,
+	backgroundcolor=\color{codebg},
+	frame=single,
+	rulecolor=\color{codeframe},
+	framerule=0.6pt,
+	xleftmargin=6pt,
+	xrightmargin=6pt,
+	aboveskip=8pt,
+	belowskip=8pt,
+	columns=fullflexible,
+	keepspaces=true,
+	breaklines=true,
+	showstringspaces=false
+}
+
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{Valgrind Memcheck Extension Report\\[2pt]
+\large Patch-wise Implementation and Execution Guide}
+\author{Submission Report}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report documents the baseline working model of Valgrind Memcheck and four independent extensions implemented as separate patches: (1) total memory reads and writes, (2) dynamic allocation detection summary, (3) access-frequency tracing by address, and (4) sequential memory access pattern detection. For each task, this report describes design intent, exact code modifications, build and run commands, expected output format, and interpretation. The report also explains how each extension integrates into Memcheck's existing instrumentation pipeline while keeping default behavior unchanged unless explicitly enabled by command-line options.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+\section{Submission Overview}
+
+\subsection{Repository and Deliverables}
+The work was carried out in the Valgrind source tree rooted at \texttt{f:\\valgrind}. The following independent patch files were produced:
+
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{task1-total-mem-rw.patch}
+\item \texttt{task2-dynamic-allocations.patch}
+\item \texttt{task3-access-frequency.patch}
+\item \texttt{task4-sequential-access.patch}
+\end{itemize}
+
+Each patch targets a separate sub-task and is intended to be applied independently on a clean baseline commit.
+
+\subsection{Platform Assumption}
+All build and run commands assume Linux execution (WSL/VM/native Linux), because Valgrind tools target Linux user-space binaries.
+
+\section{Baseline Valgrind Memcheck Working}
+
+\subsection{High-level Pipeline}
+Memcheck works by dynamically instrumenting the target program and maintaining shadow metadata for memory validity and addressability:
+
+\begin{enumerate}[leftmargin=1.5em]
+\item Program machine code is translated by VEX into IR.
+\item Memcheck inserts checks and helper callbacks during instrumentation.
+\item Instrumented execution invokes Memcheck helper functions for memory loads/stores.
+\item Memcheck updates and checks shadow state, then reports violations.
+\end{enumerate}
+
+\subsection{Key Baseline Components}
+Core files used by the implementation:
+
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{memcheck/mc\_translate.c}: instrumentation entry (IR transformation).
+\item \texttt{memcheck/mc\_main.c}: runtime helper paths for LOAD/STORE shadow operations and command-line handling.
+\item \texttt{memcheck/mc\_malloc\_wrappers.c}: allocation/free wrapper logic.
+\item \texttt{memcheck/mc\_include.h}: internal tool-wide declarations.
+\end{itemize}
+
+\subsection{Why the Extensions Fit Naturally}
+The extensions were added at helper/wrapper boundaries that Memcheck already uses for every monitored memory event. This avoids changing frontend translation semantics and keeps default behavior stable.
+
+\section{Build and Baseline Run}
+
+\subsection{Build from Source}
+\begin{lstlisting}[style=bashstyle]
+cd /mnt/f/valgrind
+./autogen.sh
+./configure --prefix=$HOME/valgrind-install
+make -j"$(nproc)"
+\end{lstlisting}
+
+\subsection{Compile a Test Program}
+Important: run Memcheck on an executable, not on a \texttt{.c} source file.
+
+\begin{lstlisting}[style=bashstyle]
+gcc -g -O0 -Wall -Wextra -o testing/dynamicallocations testing/dynamicallocations.c
+\end{lstlisting}
+
+\subsection{Baseline Memcheck Example}
+\begin{lstlisting}[style=bashstyle]
+./vg-in-place --tool=memcheck --leak-check=full ./testing/dynamicallocations
+\end{lstlisting}
+
+\clearpage
+\section{Task 1: Total Memory Reads and Writes}
+
+\subsection{Objective}
+Count total memory read/write operations and total read/write bytes observed through Memcheck helper callbacks.
+
+\subsection{Patch File}
+\texttt{task1-total-mem-rw.patch}
+
+\subsection{Main Code Modifications}
+\begin{itemize}[leftmargin=1.2em]
+\item Added counters in \texttt{memcheck/mc\_main.c}: read ops/bytes and write ops/bytes.
+\item Incremented counters in helper wrappers for 8/16/32/64/128/256-bit access paths.
+\item Added command-line option parsing: \texttt{--count-mem-rw=no|yes}.
+\item Added usage text line in \texttt{mc\_print\_usage()}.
+\item Added final report line in \texttt{mc\_fini()}.
+\end{itemize}
+
+\subsection{How to Run This Task}
+\begin{lstlisting}[style=bashstyle]
+./vg-in-place --tool=memcheck --count-mem-rw=yes ./testing/dynamicallocations
+\end{lstlisting}
+
+\subsection{Expected Output Add-on}
+\begin{lstlisting}[style=textstyle]
+MemRW totals: reads=<R> (<RB> bytes), writes=<W> (<WB> bytes)
+\end{lstlisting}
+
+\clearpage
+\section{Task 2: Dynamic Memory Allocation Detection Summary}
+
+\subsection{Objective}
+Track allocation behavior beyond baseline heap summary: successful/failed allocs, invalid frees, realloc behavior, live/peak state, and allocation-kind split.
+
+\subsection{Patch File}
+\texttt{task2-dynamic-allocations.patch}
+
+\subsection{Main Code Modifications}
+\begin{itemize}[leftmargin=1.2em]
+\item Added new control flag declaration in \texttt{memcheck/mc\_include.h}: \texttt{MC\_(clo\_track\_dynalloc)}.
+\item Added summary function declaration: \texttt{MC\_(print\_dynalloc\_stats)}.
+\item Implemented tracking counters and helper routines in \texttt{memcheck/mc\_malloc\_wrappers.c}.
+\item Hooked counters into \texttt{MC\_(new\_block)}, \texttt{MC\_(handle\_free)}, and \texttt{MC\_(realloc)}.
+\item Added CLI option in \texttt{memcheck/mc\_main.c}: \texttt{--track-dynalloc=no|yes}.
+\item Added usage text and shutdown print call to emit a dedicated report block.
+\end{itemize}
+
+\subsection{How to Run This Task}
+\begin{lstlisting}[style=bashstyle]
+./vg-in-place --tool=memcheck --track-dynalloc=yes --leak-check=full ./testing/dynamicallocations
+\end{lstlisting}
+
+\subsection{Expected Output Add-on}
+\begin{lstlisting}[style=textstyle]
+DYNALLOC SUMMARY:
+		successful allocations: ...
+		successful frees: ...
+		failed allocations: ...
+		invalid frees: ...
+		realloc calls: ... (success: ..., fail: ...)
+		live heap state: ... bytes in ... blocks
+		peak heap state: ... bytes in ... blocks
+		alloc kinds: malloc=... new=... new[]=... custom=...
+\end{lstlisting}
+
+\clearpage
+\section{Task 3: Access Frequency of Memory Addresses}
+
+\subsection{Objective}
+Measure how frequently specific memory addresses are accessed and print top hot addresses.
+
+\subsection{Patch File}
+\texttt{task3-access-frequency.patch}
+
+\subsection{Main Code Modifications}
+\begin{itemize}[leftmargin=1.2em]
+\item Added an in-memory address-frequency table and statistics in \texttt{memcheck/mc\_main.c}.
+\item Added hash and update routine: \texttt{mc\_note\_access\_freq()}.
+\item Hooked frequency updates into all relevant helper wrappers for reads/writes.
+\item Added summary routine: \texttt{mc\_print\_access\_freq\_summary()}.
+\item Added CLI options: \texttt{--track-access-freq=no|yes} and \texttt{--access-freq-top=<number>}.
+\item Added usage help text and final summary emission in \texttt{mc\_fini()}.
+\end{itemize}
+
+\subsection{How to Run This Task}
+\begin{lstlisting}[style=bashstyle]
+./vg-in-place --tool=memcheck --track-access-freq=yes --access-freq-top=10 ./testing/frequencyaccess
+\end{lstlisting}
+
+\subsection{Expected Output Add-on}
+\begin{lstlisting}[style=textstyle]
+AccessFreq summary: tracked=<N> events (<B> bytes), unique=<U>, collisions=<C>
+AccessFreq top[1]: addr=0x... total=... reads=... writes=...
+...
+\end{lstlisting}
+
+\clearpage
+\section{Task 4: Sequential Memory Access Pattern Detection}
+
+\subsection{Objective}
+Detect sequential access behavior in the observed memory stream.
+
+\subsection{Patch File}
+\texttt{task4-sequential-access.patch}
+
+\subsection{Pattern Definition Used}
+For successive memory accesses in a thread:
+
+\begin{itemize}[leftmargin=1.2em]
+\item Forward sequential step: \(a_i = a_{i-1} + s_{i-1}\)
+\item Backward sequential step: \(a_{i-1} = a_i + s_i\)
+\item Stride extension: \((a_i - a_{i-1}) = (a_{i-1} - a_{i-2}) \neq 0\)
+\end{itemize}
+
+\subsection{Main Code Modifications}
+\begin{itemize}[leftmargin=1.2em]
+\item Added per-thread sequential state in \texttt{memcheck/mc\_main.c}.
+\item Added tracker routines: \texttt{mc\_seq\_ensure\_states()}, \texttt{mc\_note\_seq\_access()}, and \texttt{mc\_print\_seq\_access\_summary()}.
+\item Hooked \texttt{mc\_note\_seq\_access(...)} into helper wrappers used by memory accesses.
+\item Added CLI option: \texttt{--track-seq-access=no|yes}.
+\item Added usage line and final summary call in \texttt{mc\_fini()}.
+\end{itemize}
+
+\subsection{How to Run This Task}
+\begin{lstlisting}[style=bashstyle]
+./vg-in-place --tool=memcheck --track-seq-access=yes ./testing/frequencyaccess
+\end{lstlisting}
+
+\subsection{Expected Output Add-on}
+\begin{lstlisting}[style=textstyle]
+SeqAccess summary: total=... forward=... backward=... stride-extensions=...
+SeqAccess longest-run: len=... stride=... tid=...
+\end{lstlisting}
+
+\clearpage
+\section{How the Patched Features Add to Baseline Memcheck}
+
+\subsection{Baseline vs Patched Behavior}
+\begin{longtable}{p{0.30\textwidth} p{0.30\textwidth} p{0.32\textwidth}}
+\toprule
+Capability & Baseline Memcheck & Patched Add-on \\
+\midrule
+Read/write totals & Not reported as aggregate counters & Total ops and bytes via \texttt{--count-mem-rw} \\
+Dynamic alloc summary depth & Standard heap summary/leak report & Extended runtime statistics via \texttt{--track-dynalloc} \\
+Hot address frequency & Not summarized as top-N address counts & Per-address frequency and top list via \texttt{--track-access-freq} \\
+Sequential pattern analysis & Not explicitly reported & Forward/backward/stride run metrics via \texttt{--track-seq-access} \\
+\bottomrule
+\end{longtable}
+
+\subsection{Compatibility and Safety}
+Each extension is option-gated. If the corresponding option is not enabled, default Memcheck behavior remains unchanged.
+
+\section{Applying Patches Individually}
+Use a clean baseline commit for each patch:
+
+\begin{lstlisting}[style=bashstyle]
+git apply --check task1-total-mem-rw.patch
+git apply task1-total-mem-rw.patch
+\end{lstlisting}
+
+\begin{lstlisting}[style=bashstyle]
+git apply --check task2-dynamic-allocations.patch
+git apply task2-dynamic-allocations.patch
+\end{lstlisting}
+
+\begin{lstlisting}[style=bashstyle]
+git apply --check task3-access-frequency.patch
+git apply task3-access-frequency.patch
+\end{lstlisting}
+
+\begin{lstlisting}[style=bashstyle]
+git apply --check task4-sequential-access.patch
+git apply task4-sequential-access.patch
+\end{lstlisting}
+
+\section{Validation Notes}
+
+\begin{itemize}[leftmargin=1.2em]
+\item Always compile test sources before passing them to Valgrind.
+\item Use \texttt{-g -O0} for clearer stack traces and deterministic behavior.
+\item For reports, include command lines and output snippets for each task mode.
+\end{itemize}
+
+\section{Limitations and Design Trade-offs}
+
+\begin{itemize}[leftmargin=1.2em]
+\item Extra instrumentation introduces overhead when options are enabled.
+\item Access-frequency uses a bounded table and can incur collisions.
+\item Sequential detection is heuristic and depends on observed helper-level access stream.
+\item Metrics are observational and complement, not replace, baseline correctness diagnostics.
+\end{itemize}
+
+\section{Conclusion}
+The baseline Memcheck tool was extended with four independent, option-driven analysis features. The patches integrate into existing helper/wrapper paths, preserve default behavior when disabled, and provide additional quantitative views of runtime memory behavior. The resulting deliverables include independent patch files and this report, which together satisfy implementation, execution, and documentation requirements for submission.
+
+\clearpage
+\section*{Appendix A: Example End-to-End Command Sequences}
+
+\subsection*{Task 1}
+\begin{lstlisting}[style=bashstyle]
+gcc -g -O0 -Wall -Wextra -o testing/dynamicallocations testing/dynamicallocations.c
+./vg-in-place --tool=memcheck --count-mem-rw=yes ./testing/dynamicallocations
+\end{lstlisting}
+
+\subsection*{Task 2}
+\begin{lstlisting}[style=bashstyle]
+gcc -g -O0 -Wall -Wextra -o testing/dynamicallocations testing/dynamicallocations.c
+./vg-in-place --tool=memcheck --track-dynalloc=yes --leak-check=full ./testing/dynamicallocations
+\end{lstlisting}
+
+\subsection*{Task 3}
+\begin{lstlisting}[style=bashstyle]
+gcc -g -O0 -Wall -Wextra -o testing/frequencyaccess testing/frequencyaccess.c
+./vg-in-place --tool=memcheck --track-access-freq=yes --access-freq-top=10 ./testing/frequencyaccess
+\end{lstlisting}
+
+\subsection*{Task 4}
+\begin{lstlisting}[style=bashstyle]
+gcc -g -O0 -Wall -Wextra -o testing/frequencyaccess testing/frequencyaccess.c
+./vg-in-place --tool=memcheck --track-seq-access=yes ./testing/frequencyaccess
+\end{lstlisting}
+
+\end{document}
